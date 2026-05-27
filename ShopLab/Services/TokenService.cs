@@ -1,3 +1,4 @@
+// FIX-3: Токен с временем жизни; FIX-5: секрет из env
 using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
@@ -9,12 +10,10 @@ public class TokenService
 {
     private readonly string _secret;
 
-    public TokenService(string secret)
-    {
-        _secret = secret;
-    }
+    public TokenService(string secret) { _secret = secret; }
 
-    // [VULN-5] Токен не истекает (нет expiry), секрет слабый
+    // FIX-3: Токен истекает через 1 час
+    // FIX-5: Используется сильный секрет из переменной окружения
     public string GenerateToken(int userId, string username, string role)
     {
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_secret));
@@ -25,33 +24,17 @@ public class TokenService
             new Claim("userId", userId.ToString()),
             new Claim("username", username),
             new Claim(ClaimTypes.Role, role),
-            // [VULN-3] Нет поля exp — токен вечный
+            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
 
         var token = new JwtSecurityToken(
+            issuer: "shoplab",
+            audience: "shoplab-users",
             claims: claims,
+            expires: DateTime.UtcNow.AddHours(1), // FIX-3: срок жизни
             signingCredentials: creds
-            // expires: не указан — токен не истекает!
         );
 
         return new JwtSecurityTokenHandler().WriteToken(token);
-    }
-
-    public ClaimsPrincipal? ValidateToken(string token)
-    {
-        var tokenHandler = new JwtSecurityTokenHandler();
-        var key = Encoding.UTF8.GetBytes(_secret);
-        try
-        {
-            return tokenHandler.ValidateToken(token, new TokenValidationParameters
-            {
-                ValidateIssuerSigningKey = true,
-                IssuerSigningKey = new SymmetricSecurityKey(key),
-                ValidateIssuer = false,
-                ValidateAudience = false,
-                ValidateLifetime = false // [VULN-3] Не проверяем время жизни
-            }, out _);
-        }
-        catch { return null; }
     }
 }

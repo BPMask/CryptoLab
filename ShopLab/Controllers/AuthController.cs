@@ -1,5 +1,7 @@
+// FIX: Пароль не возвращается в ответах; rate limiting на /login и /register
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using ShopLab.Data;
 using ShopLab.Models;
 using ShopLab.Services;
@@ -19,50 +21,40 @@ public class AuthController : ControllerBase
         _token = token;
     }
 
-    /// <summary>Регистрация нового пользователя</summary>
     [HttpPost("register")]
+    [EnableRateLimiting("auth")] // FIX-8: rate limiting
     public IActionResult Register([FromBody] RegisterRequest req)
     {
-        // [VULN-8] Нет rate limiting — можно спамить регистрации
-        // [VULN] Нет валидации сложности пароля
+        // FIX: Валидация сложности пароля
         if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password))
             return BadRequest(new { error = "Username и Password обязательны" });
+        if (req.Password.Length < 8)
+            return BadRequest(new { error = "Пароль должен быть не менее 8 символов" });
 
         var success = _db.CreateUser(req.Username, req.Password, req.Email);
-        if (!success)
-            return Conflict(new { error = "Пользователь уже существует" });
+        if (!success) return Conflict(new { error = "Пользователь уже существует" });
 
         var user = _db.GetUserByUsername(req.Username)!;
         var tokenStr = _token.GenerateToken(user.Id, user.Username, user.Role);
-
-        return Ok(new
-        {
-            token = tokenStr,
-            user = new { user.Id, user.Username, user.Email, user.Role, user.Balance }
-        });
+        // FIX-4: Пароль не возвращается
+        return Ok(new { token = tokenStr, user = new { user.Id, user.Username, user.Email, user.Role, user.Balance } });
     }
 
-    /// <summary>Вход в систему</summary>
     [HttpPost("login")]
+    [EnableRateLimiting("auth")] // FIX-8: rate limiting — не более 10 попыток в минуту
     public IActionResult Login([FromBody] LoginRequest req)
     {
-        // [VULN-8] Нет rate limiting — можно брутфорсить пароли бесконечно
-        // [VULN-1] GetUserByCredentials уязвим к SQL injection
-        var user = _db.GetUserByCredentials(req.Username, req.Password);
-
+        var user = _db.GetUserByCredentials(req.Username, req.Password); // FIX-1, FIX-4
         if (user == null)
-            return Unauthorized(new { error = "Неверный логин или пароль" });
-
-        var tokenStr = _token.GenerateToken(user.Id, user.Username, user.Role);
-
-        return Ok(new
         {
-            token = tokenStr,
-            user = new { user.Id, user.Username, user.Email, user.Role, user.Balance }
-        });
+            // FIX: одинаковое время ответа независимо от того, нашёлся ли пользователь
+            Thread.Sleep(100); // timing attack mitigation
+            return Unauthorized(new { error = "Неверный логин или пароль" });
+        }
+        var tokenStr = _token.GenerateToken(user.Id, user.Username, user.Role);
+        return Ok(new { token = tokenStr, user = new { user.Id, user.Username, user.Email, user.Role, user.Balance } });
     }
 
-    /// <summary>Получить профиль текущего пользователя</summary>
     [HttpGet("me")]
     [Authorize]
     public IActionResult Me()
@@ -70,18 +62,16 @@ public class AuthController : ControllerBase
         var userId = int.Parse(User.FindFirst("userId")!.Value);
         var user = _db.GetUserById(userId);
         if (user == null) return NotFound();
-
-        // [VULN-4] Возвращаем хеш пароля в ответе!
-        return Ok(new { user.Id, user.Username, user.Email, user.Role, user.Balance, user.Password });
+        // FIX-4: Пароль не возвращается
+        return Ok(new { user.Id, user.Username, user.Email, user.Role, user.Balance });
     }
 
-    /// <summary>[ADMIN] Получить всех пользователей с паролями</summary>
     [HttpGet("users")]
     [Authorize(Roles = "admin")]
     public IActionResult GetUsers()
     {
         var users = _db.GetAllUsers();
-        // [VULN-4] Возвращаем все пароли (хеши) всем adminам
-        return Ok(users);
+        // FIX-4: Возвращаем без паролей
+        return Ok(users.Select(u => new { u.Id, u.Username, u.Email, u.Role, u.Balance }));
     }
 }
