@@ -1,0 +1,7 @@
+@"
+obj/
+*.user
+.vs/
+ShopLab/shoplab.db
+.env
+*.env
